@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/prob-Avahh-real/microservice-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/prob-Avahh-real/microservice-demo/actions/workflows/ci.yml)
 
+**English summary.** Zero-dependency Spring Cloud demo (Eureka, Config, Gateway, Order, Inventory) with an orchestrated saga between order creation and inventory deduction. `POST /api/orders` accepts `Idempotency-Key` so retries do not double-deduct. Partial failure is compensated or forward-recovered after a deduction ledger lookup; stuck `PENDING` / `COMPENSATING` orders are retried in-process. `X-Trace-Id` is propagated Gateway → Order → Inventory. Verified locally: `mvn -B clean install` (37 tests), `bash scripts/lint-sh.sh`, `bash scripts/e2e.sh` (14/14). Full English notes: [README.en.md](README.en.md).
+
 Spring Cloud 微服务最小闭环：**服务注册发现 + 统一配置 + API 网关 + 服务间调用 + 熔断降级**，
 外加一个 Capacitor 打包的 Android 客户端用于验证链路。
 
@@ -61,7 +63,7 @@ mvn clean install
 # 2. 一键起全套（幂等，已在跑的服务会跳过）
 bash scripts/run-all.sh
 
-# 3. 端到端验收（8 项断言，退出码非 0 即失败）
+# 3. 端到端验收（14 项断言，退出码非 0 即失败）
 bash scripts/e2e.sh
 
 # 4. 停止
@@ -80,11 +82,15 @@ bash scripts/stop-all.sh
 |------|----------------|------|
 | GET | `/api/inventory/{sku}` | 查库存 |
 | GET | `/api/inventory/_list` | 查全部库存 |
-| POST | `/api/inventory/deduct` | 扣减库存 `{sku, quantity}` |
-| POST | `/api/inventory/chaos?enabled=true\|false` | **故障注入开关**（用于验证熔断） |
-| POST | `/api/orders` | 下单 `{sku, quantity}` |
+| POST | `/api/inventory/deduct` | 扣减库存 `{sku, quantity, deductionId?}`；同一 `deductionId` 重试不二次扣减 |
+| POST | `/api/inventory/restore` | 按 `deductionId` 补偿加回；重复补偿是空操作 |
+| GET | `/api/inventory/deductions/{deductionId}` | 对账：这次扣减到底有没有发生 |
+| POST | `/api/inventory/chaos?enabled=true\|false` | **故障注入**：扣减前 503，用于验证熔断 |
+| POST | `/api/inventory/chaos/timeout-after-deduct?enabled=true\|false` | **结果未知注入**：扣减已提交后再拖过 Feign 超时 |
+| POST | `/api/orders` | 下单 `{sku, quantity}`；建议带 `Idempotency-Key` |
 | GET | `/api/orders` | 订单列表 |
 | GET | `/api/orders/{orderNo}` | 按订单号查 |
+| POST | `/api/orders/chaos?failAfterDeduct=true\|false` | **故障注入**：扣减成功后故意让订单无法完成，用于验证补偿 |
 
 诊断（直连服务端口，不经网关）：
 
@@ -98,20 +104,24 @@ bash scripts/stop-all.sh
 ```bash
 curl http://localhost:8080/api/inventory/MONITOR
 curl -X POST -H 'Content-Type: application/json' \
+     -H 'Idempotency-Key: demo-order-001' \
+     -H 'X-Trace-Id: demo-trace-001' \
      -d '{"sku":"MONITOR","quantity":3}' http://localhost:8080/api/orders
 ```
 
 ---
 
-## 四、三种结果被明确区分（本工程的核心设计）
+## 四、结果被明确区分（本工程的核心设计）
 
-下单不会只有「成功 / 失败」两种结果，而是三态：
+下单不会只有「成功 / 失败」两种结果。业务三态仍然分开，Saga 又补了两个诚实的中间/回滚态：
 
 | status | 含义 | 触发条件 | HTTP |
 |--------|------|----------|------|
-| `CREATED` | 库存扣减成功 | 正常 | 200 |
+| `CREATED` | 库存扣减成功 | 正常，或超时后对账确认已扣、向前恢复 | 200 |
 | `REJECTED` | **业务拒绝**：库存不足 / SKU 不存在 / 参数非法 | 上游是健康的，抛异常是错的 | 200 |
-| `DEGRADED` | **技术降级**：上游不可用或熔断已打开 | 由 CircuitBreaker 的 fallback 兜住 | 200 |
+| `DEGRADED` | **技术降级**：上游不可用，且对账确认库存没有被扣 | 由 CircuitBreaker 的 fallback + 对账兜住 | 200 |
+| `PENDING` | 调用失败且对账也失败，结果未知 | 恢复任务继续查；客户端可用同一把幂等键重试 | 200 |
+| `COMPENSATED` | 库存已扣，但订单无法完成，补偿已加回 | `failAfterDeduct` 或部分失败后的向后恢复 | 200 |
 
 **HTTP 状态码约定**（别把两种「拒绝」混在一起）：
 
@@ -124,6 +134,19 @@ curl -X POST -H 'Content-Type: application/json' \
 - 业务拒绝**不计入**熔断失败率（它不是「技术故障」）
 - 降级也会落库并写明 `reason` + `errorType`，**绝不假装成功**
 - `remaining = -1` 表示「未知」，不用 `0` 冒充已知值
+- 同一把 `Idempotency-Key` 配不同 sku/quantity → **HTTP 409** + `IDEMPOTENCY_CONFLICT`
+
+### 分布式一致性（本里程碑补上的保证）
+
+下单是编排式 Saga，**不是** XA / 2PC：
+
+1. 订单先以 `PENDING` 落库（本地事务）
+2. 用 `orderNo` 作为 `deductionId` 调库存；库存侧台账保证同一把键只扣一次
+3. 成功 → `CREATED`；业务拒绝 → `REJECTED`
+4. 技术失败 → 查扣减台账：没扣 → `DEGRADED`；已扣 → 向前恢复为 `CREATED`，或在无法完成订单时补偿为 `COMPENSATED`
+5. 对账也失败 → 保持 `PENDING`，进程内恢复任务继续查 / 补偿
+
+这些保证只覆盖**进程存活期间**。H2 是内存库，重启后订单、库存、幂等键全部丢失。
 
 ---
 
@@ -139,6 +162,12 @@ curl -X POST -H 'Content-Type: application/json' \
 6. 两个服务的属性源里都有 `configserver`，且 PEAR(3 件) 的 `lowStock=true` 与阈值 5 一致
 7. 打开故障注入后连续下单 → 5/5 都是 `DEGRADED`，且出现 `CallNotPermittedException`（**熔断器真的打开了**）
 8. Eureka 注册表里 3 个服务都在
+9. 同一把 `Idempotency-Key` 下两次单 → 同一订单号，库存只减一次
+10. 同一把键配不同数量 → HTTP 409 + `IDEMPOTENCY_CONFLICT`
+11. 打开 `failAfterDeduct` → `COMPENSATED`，库存回到扣减前
+12. 打开 `timeout-after-deduct` → 对账后向前恢复为 `CREATED`，同一把键重试不再扣
+13. 网关与订单服务回写同一个 `X-Trace-Id`，且网关响应里只有一份
+14. 该 `X-Trace-Id` 出现在订单日志**和**库存日志里（Feign 真的传下去了）
 
 > 第 5、7 条是刻意设计的「配置中心存在性证明」：
 > 本地兜底值被设成「几乎不可能生效」的极端值，
@@ -198,17 +227,22 @@ curl -X POST -H 'Content-Type: application/json' \
 | 故障注入开关只作用于写接口 | 否则打开了就关不掉 | — |
 | Eureka 关自我保护 + 3s 剔除 + 2s 响应缓存刷新 | demo 要「注册/下线立刻可见」，否则排查时容易被 30s 读缓存误导 | 只适合单机 demo，生产必须恢复默认 |
 | 每个 JVM `-Xmx320m` | 这台机器 8GB，5 个默认堆会把机器压垮 | 只适合 demo 负载 |
+| 编排式 Saga + 扣减台账，而不是 XA/消息队列 | 保持零外部中间件，失败路径仍可在单机上注入和验收 | 不是跨进程的持久化事务；H2 重启即丢 |
+| `Idempotency-Key` 可选 | 旧客户端（含 curl 示例的无键路径）仍能下单 | 不带键的重试仍可能下一笔新单 |
+| CORS 只放行本机 / 模拟器 / Capacitor 源 | 比 `*` 更接近可上线的默认值 | 真机局域网 IP 源需要再加一条 pattern |
+| 暴露 `/actuator/prometheus`，不接 Prometheus 进程 | 指标可被刮取，但不假装已经有监控后端 | 没有仪表盘、没有告警 |
 
 ---
 
 ## 九、已知限制
 
 - Eureka 关闭了自我保护（`enable-self-preservation: false`），这是 demo 选择，生产要打开
-- 库存扣减没有分布式事务保证：`order-service` 落单失败时不会回滚 `inventory-service` 的扣减
-  （需要 TCC/Saga/本地消息表，属于后续里程碑）
+- Saga 与幂等键都落在 H2 内存库里：进程重启后无法继续补偿，也无法识别旧的 `Idempotency-Key`
+- 不带 `Idempotency-Key` 的下单仍然不是幂等的
 - 配置不支持热更新（见上表）
-- 没有鉴权，网关对所有来源开放（CORS 允许所有 origin）
-- 观测只有 actuator + 日志，没有接入 Prometheus / 链路追踪后端
+- 没有鉴权。CORS 已收紧到本机 / 模拟器 / Capacitor 源，但网关仍不对调用方做身份校验
+- 有 Micrometer 指标、Prometheus 端点、`X-Trace-Id` + MDC 日志；**没有**接入 Prometheus 进程，也没有 Zipkin / OpenTelemetry 后端
+- 故障注入与 `_reset` 接口目前没有鉴权，只适合 demo
 - **Android APK 只验证到「能构建出来 + App 的 API 模块能打通真实链路」**：
   本机没有连接真机、也没有装模拟器（SDK 里没有 emulator 包与系统镜像），
   所以「APK 装到设备上点击能用」这一步**未经验证**，需要真机侧载确认
@@ -221,13 +255,13 @@ curl -X POST -H 'Content-Type: application/json' \
 
 | Job | 内容 | 依赖 |
 |-----|------|------|
-| `backend`（**OS 矩阵 ×3**） | `lint-sh.sh` → `mvn -B -ntp clean install`（22 测试）→ `e2e.sh`（起 5 进程 / 8 断言） | — |
+| `backend`（**OS 矩阵 ×3**） | `lint-sh.sh` → `mvn -B -ntp clean install`（37 测试）→ `e2e.sh`（起 5 进程 / 14 断言） | — |
 | `mobile-unit` | `npm ci` → `npm run test:unit`（8 项纯逻辑单测） | —（与 backend **并行**，快速失败） |
 | `android` | job 内构建 jar → `run-all.sh` → `npm test`（14 项，含打真网关的链路测试）→ `build:apk` → `verify-apk.sh` → 上传 APK | `backend` |
 | `release` | 打 tag 时构建 jar，并把 jar + APK 附到 GitHub Release | `backend` + `android` |
 
-**OS 矩阵**：`ubuntu-latest` / `macos-latest` / `windows-latest` 三个平台都跑「编译 + 22 项单测」；
-端到端（起 5 个进程 + 8 项断言）只在 Linux / macOS 上跑 —— 它依赖 POSIX 进程管理
+**OS 矩阵**：`ubuntu-latest` / `macos-latest` / `windows-latest` 三个平台都跑「编译 + 37 项单测」；
+端到端（起 5 个进程 + 14 项断言）只在 Linux / macOS 上跑 —— 它依赖 POSIX 进程管理
 （`nohup` + 后台 PID + `lsof`/端口探活），Git Bash 下不可靠。
 **Windows 那一格只承诺「编译 + 单测通过」**，不写成「跳过但看起来成功」。
 （Android job 固定在 ubuntu：只有 ubuntu runner 预装 Android SDK。）

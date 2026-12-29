@@ -73,9 +73,12 @@ export function createApiClient(baseUrl, { fetchImpl = globalThis.fetch } = {}) 
     baseUrl: root,
     queryInventory: (sku) => request(`/api/inventory/${encodeURIComponent(sku)}`),
     listInventory: () => request('/api/inventory/_list'),
-    placeOrder: (sku, quantity) => request('/api/orders', {
+    placeOrder: (sku, quantity, idempotencyKey) => request('/api/orders', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey ?? newIdempotencyKey(),
+      },
       body: JSON.stringify({ sku, quantity }),
     }),
     listOrders: () => request('/api/orders'),
@@ -83,6 +86,14 @@ export function createApiClient(baseUrl, { fetchImpl = globalThis.fetch } = {}) 
       method: 'POST',
     }),
   };
+}
+
+/** 每次下单生成一把幂等键；同一把键重试不会二次扣库存。 */
+export function newIdempotencyKey() {
+  if (globalThis.crypto?.randomUUID) {
+    return globalThis.crypto.randomUUID();
+  }
+  return `mob-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
 }
 
 /** 把下单结果翻译成界面要用的语义（颜色 + 标题），三态互不混淆。 */
@@ -97,6 +108,18 @@ export function describeOrderResult(data) {
         level: 'error',
         title: '服务降级',
         detail: `上游不可用（${data.errorType ?? data.reason}），订单已记为 DEGRADED`,
+      };
+    case 'COMPENSATED':
+      return {
+        level: 'warn',
+        title: '已补偿回滚',
+        detail: `库存已加回（${data.reason}），没有假装下单成功`,
+      };
+    case 'PENDING':
+      return {
+        level: 'warn',
+        title: '结果确认中',
+        detail: '库存结果尚未对账完成，可用同一把幂等键重试',
       };
     default:
       return { level: 'error', title: '未知结果', detail: `status=${data?.status}` };

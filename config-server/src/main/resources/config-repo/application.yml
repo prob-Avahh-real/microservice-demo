@@ -10,11 +10,12 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,env
+        # 不暴露 env / beans / heapdump：那些端点会把配置和内存内容直接摊开。
+        include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: always
+      show-details: never
 
 logging:
   pattern:
-    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{28} - %msg%n"
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] [%X{traceId:-}] %logger{28} - %msg%n"

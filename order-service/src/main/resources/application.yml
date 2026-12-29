@@ -17,13 +17,14 @@ spring:
     open-in-view: false
   h2:
     console:
-      enabled: true
-      path: /h2-console
+      enabled: false
 
 # ---- 本地兜底值（同时是「配置中心是否生效」的对照组）----
 demo:
   order:
     max-quantity-per-order: 1
+    recovery-interval-ms: 1000
+    recovery-min-age-ms: 1500
   circuitbreaker:
     inventory:
       # 本地兜底刻意「几乎不会跳」：连续 100 次失败才评估。
@@ -64,4 +65,11 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: never
+
+logging:
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] [%X{traceId:-}] %logger{28} - %msg%n"

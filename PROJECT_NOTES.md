@@ -209,19 +209,28 @@
     **APK 能构建 + 产物内容正确 + App 客户端逻辑经真实网关验证通过**；
     设备端运行不在本机 Done 判据内，README 已显式声明。
 
+### M5 · 幂等、Saga 补偿与追踪贯通
+- **交付物：** `Idempotency-Key`、库存扣减台账、编排式 Saga + 进程内恢复、故障注入（补偿 / 结果未知）、`X-Trace-Id` 贯通、CORS / actuator 收紧
+- **验收：** 单测覆盖回放 / 冲突 / 补偿 / 向前恢复 / 结果未知；e2e 第 9–14 条对着真实进程断言
+- **状态：** ✅ **完成** — 本机 `mvn -B clean install` **37** 测试全绿；`bash scripts/e2e.sh` **14/14 PASS**；`mobile` `npm test` **14/14**
+  - 补偿证据：`failAfterDeduct` 后状态 `COMPENSATED`，MONITOR 库存回到扣减前
+  - 向前恢复证据：`timeout-after-deduct` 后对账确认已扣，订单 `CREATED`，同一把键重试不再扣
+  - 追踪证据：库存日志出现与请求相同的 `e2e-feign-trace`（熔断器切线程后必须手动把 MDC 补回去，否则 Feign 传不下去）
+- **仍如实声明：** H2 重启即丢；无鉴权；无 Prometheus/Zipkin 后端进程；APK 真机未验证
+
 ---
 
 ## 明确定义「完成」（Done）
 
-**本地**：`mvn -B -ntp clean install` 全绿 + `bash scripts/e2e.sh` 8/8 PASS 且退出码 0
+**本地**：`mvn -B -ntp clean install` 全绿（当前 37）+ `bash scripts/e2e.sh` 14/14 PASS 且退出码 0
 + `mobile` 测试全绿 + APK 产出并通过 `verify-apk.sh`。
 
 **CI**：`.github/workflows/ci.yml` 的 `backend`（OS 矩阵 ×3）/ `mobile-unit` / `android` 全绿
 （= 上面那套命令在一台干净的 runner 上同样通过；端到端只在 Linux/macOS 验，Windows 只验编译+单测）。
 
-**状态**：✅ 已验证 —— 分支运行 `37867955824` 五个 job 全 **success**；
+**状态**：M5 本机已验证（37 测试 / e2e 14/14 / mobile 14/14）。CI 以本 PR 的 GitHub Actions 结果为准，不把「本地绿」写成「CI 已绿」。
+v1.0.0 的历史记录仍有效：分支运行 `37867955824` 五个 job 全 **success**；
 tag 运行 `37868410239` 全 success 并发布 [Release v1.0.0](https://github.com/prob-Avahh-real/microservice-demo/releases/tag/v1.0.0)（7 个资产）。
-产物已瘦身：日常 CI 只剩 APK ≈3.4MB（原先 305MB 的 `service-jars` 已取消），jar 改由 Release 提供。
 
 任一条未达成即视为未完成，不允许「看着还行」。
 

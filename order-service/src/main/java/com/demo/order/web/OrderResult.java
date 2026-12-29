@@ -7,7 +7,7 @@ import com.demo.common.OrderStatus;
 /**
  * 下单结果。
  *
- * @param status     CREATED / REJECTED / DEGRADED
+ * @param status     CREATED / REJECTED / DEGRADED / PENDING / COMPENSATING / COMPENSATED
  * @param reason     机器可判定原因，见 {@link com.demo.common.ErrorCodes}
  * @param errorType  降级时记录上游异常类型（如 CallNotPermittedException 代表熔断已打开），
  *                   用来区分「熔断器真的跳了」与「只是偶发超时」——可观测，不猜

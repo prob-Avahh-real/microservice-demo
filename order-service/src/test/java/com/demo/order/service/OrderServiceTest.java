@@ -1,6 +1,7 @@
 package com.demo.order.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
@@ -9,17 +10,24 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.time.Instant;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.demo.common.ApiResponse;
 import com.demo.common.DeductCommand;
 import com.demo.common.DeductResult;
+import com.demo.common.DeductionView;
 import com.demo.common.ErrorCodes;
 import com.demo.common.OrderStatus;
+import com.demo.common.RestoreCommand;
+import com.demo.common.RestoreResult;
+import com.demo.order.chaos.OrderChaosSwitch;
 import com.demo.order.client.InventoryClient;
 import com.demo.order.domain.OrderEntity;
 import com.demo.order.domain.OrderRepository;
+import com.demo.order.web.IdempotencyConflictException;
 import com.demo.order.web.OrderResult;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +40,8 @@ import org.springframework.cloud.client.circuitbreaker.CircuitBreaker;
 import org.springframework.cloud.client.circuitbreaker.CircuitBreakerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+
 /**
  * 下单编排三条路径的单测 —— 纯逻辑，不起 Spring 上下文。
  *
@@ -39,7 +49,7 @@ import org.springframework.test.util.ReflectionTestUtils;
  * 这正是此处要验的语义（「技术失败有没有被降级接住、业务拒绝有没有被误当失败」）。
  *
  * <p>「真实熔断器在连续失败后真的打开」不在这里假装验证 —— 那需要真实进程间调用，
- * 由 scripts/e2e.sh 的第 7 条断言负责（会观察到 CallNotPermittedException）。
+ * 由 scripts/e2e.sh 负责（会观察到 CallNotPermittedException）。
  */
 @ExtendWith(MockitoExtension.class)
 class OrderServiceTest {
@@ -65,13 +75,16 @@ class OrderServiceTest {
         }
     };
 
+    private OrderChaosSwitch chaosSwitch;
     private OrderService orderService;
 
     @BeforeEach
     void setUp() {
-        // lenient：验证「超上限直接拒绝」的用例根本不会走到熔断器
         lenient().when(circuitBreakerFactory.create(anyString())).thenReturn(PASS_THROUGH);
-        orderService = new OrderService(inventoryClient, repository, circuitBreakerFactory);
+        lenient().when(repository.save(any(OrderEntity.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        chaosSwitch = new OrderChaosSwitch();
+        orderService = new OrderService(
+                inventoryClient, repository, circuitBreakerFactory, chaosSwitch, new SimpleMeterRegistry());
         ReflectionTestUtils.setField(orderService, "maxQuantityPerOrder", 20);
     }
 
@@ -87,7 +100,7 @@ class OrderServiceTest {
         assertThat(result.reason()).isEqualTo(ErrorCodes.OK);
         assertThat(result.remaining()).isEqualTo(97);
         assertThat(result.orderNo()).startsWith("ORD-");
-        verify(repository, times(1)).save(any(OrderEntity.class));
+        verify(repository, times(2)).save(any(OrderEntity.class));
     }
 
     @Test
@@ -104,24 +117,27 @@ class OrderServiceTest {
     }
 
     @Test
-    @DisplayName("路径3：下游技术失败 → DEGRADED + UPSTREAM_UNAVAILABLE，且 errorType 记录了异常类型")
+    @DisplayName("路径3：下游技术失败且对账确认未扣库存 → DEGRADED")
     void placeOrder_degradedWhenUpstreamFails() {
         when(inventoryClient.deduct(any(DeductCommand.class)))
                 .thenThrow(new IllegalStateException("connection refused"));
+        when(inventoryClient.deduction(anyString()))
+                .thenReturn(ApiResponse.ok(DeductionView.missing("ORD-X")));
 
         OrderResult result = orderService.placeOrder("APPLE", 2);
 
         assertThat(result.status()).isEqualTo(OrderStatus.DEGRADED);
         assertThat(result.reason()).isEqualTo(ErrorCodes.UPSTREAM_UNAVAILABLE);
         assertThat(result.errorType()).isEqualTo("IllegalStateException");
-        // 降级也必须落库，不能静默丢弃
-        verify(repository, times(1)).save(any(OrderEntity.class));
+        verify(repository, times(2)).save(any(OrderEntity.class));
     }
 
     @Test
     @DisplayName("下游返回空 body 也算技术失败（不会被当成成功）")
     void placeOrder_emptyBodyIsFailure() {
         when(inventoryClient.deduct(any(DeductCommand.class))).thenReturn(null);
+        when(inventoryClient.deduction(anyString()))
+                .thenReturn(ApiResponse.ok(DeductionView.missing("ORD-X")));
 
         OrderResult result = orderService.placeOrder("APPLE", 2);
 
@@ -144,5 +160,81 @@ class OrderServiceTest {
     void placeOrder_rejectsNonPositiveQuantity() {
         assertThat(orderService.placeOrder("APPLE", 0).reason()).isEqualTo(ErrorCodes.INVALID_REQUEST);
         assertThat(orderService.placeOrder("APPLE", -5).reason()).isEqualTo(ErrorCodes.INVALID_REQUEST);
+    }
+
+    @Test
+    @DisplayName("同一把 Idempotency-Key 重试 → 回放原订单，不再扣库存")
+    void placeOrder_idempotentReplay() {
+        OrderEntity existing = new OrderEntity(
+                "ORD-REPLAY1", "APPLE", 3, OrderStatus.CREATED, ErrorCodes.OK, null, 97,
+                Instant.now(), "idem-key-01", "APPLE:3");
+        when(repository.findByIdempotencyKey("idem-key-01")).thenReturn(Optional.of(existing));
+
+        OrderResult result = orderService.placeOrder("APPLE", 3, "idem-key-01");
+
+        assertThat(result.orderNo()).isEqualTo("ORD-REPLAY1");
+        assertThat(result.status()).isEqualTo(OrderStatus.CREATED);
+        verify(inventoryClient, never()).deduct(any(DeductCommand.class));
+    }
+
+    @Test
+    @DisplayName("同一把 Idempotency-Key 配不同数量 → 冲突，不落第二笔")
+    void placeOrder_idempotencyConflict() {
+        OrderEntity existing = new OrderEntity(
+                "ORD-REPLAY1", "APPLE", 3, OrderStatus.CREATED, ErrorCodes.OK, null, 97,
+                Instant.now(), "idem-key-01", "APPLE:3");
+        when(repository.findByIdempotencyKey("idem-key-01")).thenReturn(Optional.of(existing));
+
+        assertThatThrownBy(() -> orderService.placeOrder("APPLE", 4, "idem-key-01"))
+                .isInstanceOf(IdempotencyConflictException.class);
+        verify(inventoryClient, never()).deduct(any(DeductCommand.class));
+    }
+
+    @Test
+    @DisplayName("扣减成功后订单无法完成 → 补偿加回库存，状态 COMPENSATED")
+    void placeOrder_compensatesWhenFailAfterDeduct() {
+        chaosSwitch.toggleFailAfterDeduct(true);
+        when(inventoryClient.deduct(any(DeductCommand.class)))
+                .thenReturn(ApiResponse.ok(DeductResult.success("APPLE", 2, 98)));
+        when(inventoryClient.restore(any(RestoreCommand.class)))
+                .thenReturn(ApiResponse.ok(RestoreResult.restored("ORD-X", "APPLE", 2, 100)));
+
+        OrderResult result = orderService.placeOrder("APPLE", 2);
+
+        assertThat(result.status()).isEqualTo(OrderStatus.COMPENSATED);
+        assertThat(result.reason()).isEqualTo(ErrorCodes.SAGA_COMPENSATED);
+        verify(inventoryClient, times(1)).restore(any(RestoreCommand.class));
+    }
+
+    @Test
+    @DisplayName("调用超时但对账发现库存已扣 → 向前恢复为 CREATED，而不是假装没扣")
+    void placeOrder_forwardRecoversWhenDeductionExists() {
+        when(inventoryClient.deduct(any(DeductCommand.class)))
+                .thenThrow(new IllegalStateException("Read timed out"));
+        when(inventoryClient.deduction(anyString())).thenAnswer(invocation -> {
+            String orderNo = invocation.getArgument(0);
+            return ApiResponse.ok(new DeductionView(orderNo, true, true, false, "APPLE", 2, 98, ErrorCodes.OK));
+        });
+
+        OrderResult result = orderService.placeOrder("APPLE", 2);
+
+        assertThat(result.status()).isEqualTo(OrderStatus.CREATED);
+        assertThat(result.remaining()).isEqualTo(98);
+        verify(inventoryClient, never()).restore(any(RestoreCommand.class));
+    }
+
+    @Test
+    @DisplayName("技术失败且对账也失败 → PENDING，remaining=-1，不涂成成功或假降级")
+    void placeOrder_pendingWhenOutcomeUnknown() {
+        when(inventoryClient.deduct(any(DeductCommand.class)))
+                .thenThrow(new IllegalStateException("connection refused"));
+        when(inventoryClient.deduction(anyString()))
+                .thenThrow(new IllegalStateException("query failed"));
+
+        OrderResult result = orderService.placeOrder("APPLE", 2);
+
+        assertThat(result.status()).isEqualTo(OrderStatus.PENDING);
+        assertThat(result.reason()).isEqualTo(ErrorCodes.OUTCOME_UNKNOWN);
+        assertThat(result.remaining()).isEqualTo(-1);
     }
 }

@@ -2,13 +2,19 @@ package com.demo.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import java.util.Map;
 
 import com.demo.common.ApiResponse;
 import com.demo.common.DeductCommand;
 import com.demo.common.DeductResult;
+import com.demo.common.DeductionView;
+import com.demo.common.RestoreCommand;
+import com.demo.common.RestoreResult;
 import com.demo.order.client.InventoryClient;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -66,7 +72,12 @@ class OrderApiIntegrationTest {
             return ApiResponse.ok(DeductResult.success(
                     command.sku(), command.quantity(), 12 - command.quantity()));
         });
+        lenient().when(inventoryClient.deduction(anyString()))
+                .thenReturn(ApiResponse.ok(DeductionView.missing("none")));
+        lenient().when(inventoryClient.restore(any(RestoreCommand.class)))
+                .thenReturn(ApiResponse.ok(RestoreResult.restored("none", "LAPTOP", 1, 12)));
         rest.postForEntity("/orders/_reset", null, String.class);
+        rest.postForEntity("/orders/chaos?failAfterDeduct=false", null, String.class);
     }
 
     private Map<String, Object> dataOf(ResponseEntity<Map<String, Object>> response) {
@@ -78,8 +89,18 @@ class OrderApiIntegrationTest {
     }
 
     private ResponseEntity<Map<String, Object>> postOrder(String json) {
+        return postOrder(json, null, null);
+    }
+
+    private ResponseEntity<Map<String, Object>> postOrder(String json, String idempotencyKey, String traceId) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
+        if (idempotencyKey != null) {
+            headers.add("Idempotency-Key", idempotencyKey);
+        }
+        if (traceId != null) {
+            headers.add("X-Trace-Id", traceId);
+        }
         return rest.exchange("/orders", HttpMethod.POST, new HttpEntity<>(json, headers),
                 new ParameterizedTypeReference<>() {
                 });
@@ -130,5 +151,55 @@ class OrderApiIntegrationTest {
         assertThat(response.getStatusCode().value()).isEqualTo(400);
         assertThat(response.getBody()).isNotNull();
         assertThat(response.getBody().get("code")).isEqualTo("INVALID_REQUEST");
+    }
+
+    @Test
+    @DisplayName("同一把 Idempotency-Key 重试 → 同一订单号，下游只被扣一次")
+    void idempotentRetryDoesNotDeductTwice() {
+        ResponseEntity<Map<String, Object>> first =
+                postOrder("{\"sku\":\"LAPTOP\",\"quantity\":2}", "idem-laptop-01", null);
+        ResponseEntity<Map<String, Object>> second =
+                postOrder("{\"sku\":\"LAPTOP\",\"quantity\":2}", "idem-laptop-01", null);
+
+        assertThat(dataOf(first).get("orderNo")).isEqualTo(dataOf(second).get("orderNo"));
+        assertThat(dataOf(second).get("status")).isEqualTo("CREATED");
+        verify(inventoryClient, times(1)).deduct(any(DeductCommand.class));
+    }
+
+    @Test
+    @DisplayName("同一把 Idempotency-Key 配不同数量 → HTTP 409")
+    void idempotencyConflictIs409() {
+        postOrder("{\"sku\":\"LAPTOP\",\"quantity\":1}", "idem-laptop-02", null);
+
+        ResponseEntity<Map<String, Object>> conflict =
+                postOrder("{\"sku\":\"LAPTOP\",\"quantity\":2}", "idem-laptop-02", null);
+
+        assertThat(conflict.getStatusCode().value()).isEqualTo(409);
+        assertThat(conflict.getBody()).isNotNull();
+        assertThat(conflict.getBody().get("code")).isEqualTo("IDEMPOTENCY_CONFLICT");
+    }
+
+    @Test
+    @DisplayName("请求带来的 X-Trace-Id 会原样写回响应头")
+    void traceIdIsEchoed() {
+        ResponseEntity<Map<String, Object>> response =
+                postOrder("{\"sku\":\"LAPTOP\",\"quantity\":1}", null, "trace-abc-001");
+
+        assertThat(response.getHeaders().getFirst("X-Trace-Id")).isEqualTo("trace-abc-001");
+    }
+
+    @Test
+    @DisplayName("扣减成功后注入落单失败 → COMPENSATED，并调用补偿接口")
+    void failAfterDeductCompensates() {
+        rest.postForEntity("/orders/chaos?failAfterDeduct=true", null, String.class);
+        try {
+            ResponseEntity<Map<String, Object>> response = postOrder("{\"sku\":\"LAPTOP\",\"quantity\":1}");
+            Map<String, Object> data = dataOf(response);
+            assertThat(data.get("status")).isEqualTo("COMPENSATED");
+            assertThat(data.get("reason")).isEqualTo("SAGA_COMPENSATED");
+            verify(inventoryClient, times(1)).restore(any(RestoreCommand.class));
+        } finally {
+            rest.postForEntity("/orders/chaos?failAfterDeduct=false", null, String.class);
+        }
     }
 }

@@ -109,6 +109,63 @@ class InventoryApiIntegrationTest {
     }
 
     @Test
+    @DisplayName("同一 deductionId 重试只扣一次，补偿后库存回到原值")
+    void deductAndRestoreAreIdempotent() {
+        rest.postForEntity("/inventory/_reset", null, String.class);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpEntity<String> deduct = new HttpEntity<>(
+                "{\"sku\":\"APPLE\",\"quantity\":4,\"deductionId\":\"DED-IT-1\"}", headers);
+
+        ResponseEntity<Map<String, Object>> first = rest.exchange(
+                "/inventory/deduct", HttpMethod.POST, deduct, new ParameterizedTypeReference<>() {
+                });
+        ResponseEntity<Map<String, Object>> second = rest.exchange(
+                "/inventory/deduct", HttpMethod.POST, deduct, new ParameterizedTypeReference<>() {
+                });
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> firstData = (Map<String, Object>) body(first).get("data");
+        @SuppressWarnings("unchecked")
+        Map<String, Object> secondData = (Map<String, Object>) body(second).get("data");
+        assertThat(((Number) firstData.get("remaining")).intValue()).isEqualTo(96);
+        assertThat(((Number) secondData.get("remaining")).intValue()).isEqualTo(96);
+
+        ResponseEntity<Map<String, Object>> query = rest.exchange(
+                "/inventory/APPLE", HttpMethod.GET, null, new ParameterizedTypeReference<>() {
+                });
+        @SuppressWarnings("unchecked")
+        Map<String, Object> afterDeduct = (Map<String, Object>) body(query).get("data");
+        assertThat(((Number) afterDeduct.get("available")).intValue()).isEqualTo(96);
+
+        HttpEntity<String> restore = new HttpEntity<>("{\"deductionId\":\"DED-IT-1\"}", headers);
+        rest.exchange("/inventory/restore", HttpMethod.POST, restore, new ParameterizedTypeReference<Map<String, Object>>() {
+        });
+        rest.exchange("/inventory/restore", HttpMethod.POST, restore, new ParameterizedTypeReference<Map<String, Object>>() {
+        });
+
+        ResponseEntity<Map<String, Object>> afterRestore = rest.exchange(
+                "/inventory/APPLE", HttpMethod.GET, null, new ParameterizedTypeReference<>() {
+                });
+        @SuppressWarnings("unchecked")
+        Map<String, Object> restored = (Map<String, Object>) body(afterRestore).get("data");
+        assertThat(((Number) restored.get("available")).intValue()).isEqualTo(100);
+    }
+
+    @Test
+    @DisplayName("请求带来的 X-Trace-Id 会原样写回响应头")
+    void traceIdIsEchoed() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.add("X-Trace-Id", "inv-trace-001");
+        ResponseEntity<Map<String, Object>> response = rest.exchange(
+                "/inventory/APPLE", HttpMethod.GET, new HttpEntity<>(headers),
+                new ParameterizedTypeReference<>() {
+                });
+        assertThat(response.getHeaders().getFirst("X-Trace-Id")).isEqualTo("inv-trace-001");
+    }
+
+    @Test
     @DisplayName("故障注入打开后 /inventory/deduct 返回 5xx（熔断可被真实触发）")
     void chaosInjectionCausesFailure() {
         rest.postForEntity("/inventory/chaos?enabled=true", null, String.class);
