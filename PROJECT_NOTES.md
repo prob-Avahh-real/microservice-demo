@@ -230,7 +230,7 @@
 
 **状态**：M5 本机已验证（37 测试 / e2e 14/14 / mobile 14/14）。CI 以本 PR 的 GitHub Actions 结果为准，不把「本地绿」写成「CI 已绿」。
 v1.0.0 的历史记录仍有效：分支运行 `37867955824` 五个 job 全 **success**；
-tag 运行 `37868410239` 全 success 并发布 [Release v1.0.0](https://github.com/prob-Avahh-real/microservice-demo/releases/tag/v1.0.0)（7 个资产）。
+tag 运行 `37868410239` 全 success 并发布 [Release v1.0.0](https://github.com/prob-Avahh-real/microservice-demo-java/releases/tag/v1.0.0)（7 个资产）。
 
 任一条未达成即视为未完成，不允许「看着还行」。
 

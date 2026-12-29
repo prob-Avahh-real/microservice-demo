@@ -1,4 +1,4 @@
-# microservice-demo
+# microservice-demo-java
 
 Zero-dependency Spring Cloud walkthrough: Eureka, Config Server, Gateway, Order, Inventory, plus a Capacitor Android client. No Docker, Nacos, MySQL, Redis, or message broker. Five JVM processes and in-memory H2.
 

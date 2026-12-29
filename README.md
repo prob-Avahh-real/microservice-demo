@@ -1,6 +1,6 @@
-# microservice-demo
+# microservice-demo-java
 
-[![CI](https://github.com/prob-Avahh-real/microservice-demo/actions/workflows/ci.yml/badge.svg)](https://github.com/prob-Avahh-real/microservice-demo/actions/workflows/ci.yml)
+[![CI](https://github.com/prob-Avahh-real/microservice-demo-java/actions/workflows/ci.yml/badge.svg)](https://github.com/prob-Avahh-real/microservice-demo-java/actions/workflows/ci.yml)
 
 **English summary.** Zero-dependency Spring Cloud demo (Eureka, Config, Gateway, Order, Inventory) with an orchestrated saga between order creation and inventory deduction. `POST /api/orders` accepts `Idempotency-Key` so retries do not double-deduct. Partial failure is compensated or forward-recovered after a deduction ledger lookup; stuck `PENDING` / `COMPENSATING` orders are retried in-process. `X-Trace-Id` is propagated Gateway → Order → Inventory. Verified locally: `mvn -B clean install` (37 tests), `bash scripts/lint-sh.sh`, `bash scripts/e2e.sh` (14/14). Full English notes: [README.en.md](README.en.md).
 
@@ -317,10 +317,10 @@ cd mobile && npm ci && npm test && npm run build:apk && bash scripts/verify-apk.
 
 **实测结果**：
 
-- 分支运行 [#37867955824](https://github.com/prob-Avahh-real/microservice-demo/actions/runs/37867955824)：
+- 分支运行 [#37867955824](https://github.com/prob-Avahh-real/microservice-demo-java/actions/runs/37867955824)：
   **5 个 job 全 success**（矩阵 ×3 + 客户端单测 + Android/APK），产物只剩 `app-debug-apk`（3.37MB）
-- tag 运行 [#37868410239](https://github.com/prob-Avahh-real/microservice-demo/actions/runs/37868410239)：
-  全 success，并发布了 [Release v1.0.0](https://github.com/prob-Avahh-real/microservice-demo/releases/tag/v1.0.0)
+- tag 运行 [#37868410239](https://github.com/prob-Avahh-real/microservice-demo-java/actions/runs/37868410239)：
+  全 success，并发布了 [Release v1.0.0](https://github.com/prob-Avahh-real/microservice-demo-java/releases/tag/v1.0.0)
   —— **7 个资产**（5 个服务 jar + `common` + `app-debug.apk`），其中 APK 已下载回来用 `aapt2` 独立复核
 
 > CI 首轮曾暴露**两个「本机假设」缺陷**（`gradle-wrapper.jar` 从未进仓库；受控配置里写死本机 JDK 路径），

@@ -6,7 +6,7 @@
 
   <parent>
     <groupId>com.demo</groupId>
-    <artifactId>microservice-demo</artifactId>
+    <artifactId>microservice-demo-java</artifactId>
     <version>1.0.0</version>
   </parent>
 
