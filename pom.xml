@@ -16,10 +16,10 @@
   </parent>
 
   <groupId>com.demo</groupId>
-  <artifactId>microservice-demo</artifactId>
+  <artifactId>microservice-demo-java</artifactId>
   <version>1.0.0</version>
   <packaging>pom</packaging>
-  <name>microservice-demo</name>
+  <name>microservice-demo-java</name>
   <description>Spring Cloud 微服务最小闭环：Eureka + Config + Gateway + Order/Inventory</description>
 
   <properties>

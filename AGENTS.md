@@ -1,4 +1,4 @@
-# 微服务演示系统 (microservice-demo)
+# 微服务演示系统 (microservice-demo-java)
 
 Spring Cloud 微服务最小闭环：注册发现 + 统一配置 + API 网关 + 服务间调用 + 熔断降级，
 外加一个 Capacitor 打包的 Android 客户端。**零外部中间件**（不用 Docker / Nacos / MySQL / Redis），
