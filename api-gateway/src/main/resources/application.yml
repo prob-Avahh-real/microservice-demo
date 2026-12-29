@@ -30,12 +30,30 @@ spring:
           globalcors:
             cors-configurations:
               '[/**]':
+                # 演示环境只放行本机、模拟器与 Capacitor 源，不再对任意 origin 开放。
                 # 用 allowed-origin-patterns 而不是 allowed-origins: "*"，
-                # 因为与 allow-credentials 同用时后者会被浏览器拒绝
-                allowed-origin-patterns: "*"
-                allowed-methods: "*"
-                allowed-headers: "*"
-                exposed-headers: "X-Trace-Id"
+                # 因为与 allow-credentials 同用时后者会被浏览器拒绝。
+                allowed-origin-patterns:
+                  - "http://localhost:*"
+                  - "http://127.0.0.1:*"
+                  - "http://10.0.2.2:*"
+                  - "https://localhost"
+                  - "https://localhost:*"
+                  - "capacitor://localhost"
+                  - "ionic://localhost"
+                  - "http://localhost"
+                allowed-methods:
+                  - GET
+                  - POST
+                  - OPTIONS
+                allowed-headers:
+                  - Content-Type
+                  - Accept
+                  - Idempotency-Key
+                  - X-Trace-Id
+                exposed-headers:
+                  - X-Trace-Id
+                  - Idempotency-Key
                 allow-credentials: true
                 max-age: 3600
 
@@ -55,8 +73,13 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics,gateway
+        include: health,info,metrics,prometheus,gateway
+  endpoint:
+    health:
+      show-details: never
 
 logging:
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] [%X{traceId:-}] %logger{28} - %msg%n"
   level:
     org.springframework.cloud.gateway: info

@@ -22,13 +22,17 @@ public class SeedData {
             if (repository.count() > 0) {
                 return;
             }
-            repository.saveAll(List.of(
-                    new InventoryItem("APPLE", 100),
-                    new InventoryItem("PEAR", 3),
-                    new InventoryItem("BANANA", 0),
-                    new InventoryItem("LAPTOP", 12),
-                    // 库存充足，供 E2E 反复下单/验单笔上限用（脚本可重复跑很多次）
-                    new InventoryItem("MONITOR", 1000)));
+            seed(repository);
         };
+    }
+
+    public static void seed(InventoryRepository repository) {
+        repository.saveAll(List.of(
+                new InventoryItem("APPLE", 100),
+                new InventoryItem("PEAR", 3),
+                new InventoryItem("BANANA", 0),
+                new InventoryItem("LAPTOP", 12),
+                // 库存充足，供 E2E 反复下单/验单笔上限用（脚本可重复跑很多次）
+                new InventoryItem("MONITOR", 1000)));
     }
 }

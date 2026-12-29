@@ -138,9 +138,35 @@
 
 ## [Unreleased]
 
-- 分布式事务（Saga / 本地消息表）
-- Prometheus 指标 + 链路追踪（Micrometer Tracing + Zipkin）
+### Added — 一致性、幂等与可观测
+
+- `POST /api/orders` 支持可选 `Idempotency-Key`：同一把键重试回放原订单；同一把键配不同 body → HTTP 409
+- 库存扣减台账：`deductionId`（下单路径上等于 `orderNo`）保证重试不二次扣减
+- 编排式 Saga：订单先落 `PENDING`，再扣库存；技术失败后查台账，向前恢复为 `CREATED` 或向后补偿为 `COMPENSATED`
+- 补偿接口 `POST /inventory/restore` 与对账接口 `GET /inventory/deductions/{id}`，二者均幂等
+- 进程内恢复任务扫描卡住的 `PENDING` / `COMPENSATING` 订单
+- 故障注入：`failAfterDeduct`（验补偿）、`timeout-after-deduct`（验结果未知 / 向前恢复）
+- `X-Trace-Id` 贯通 Gateway → Order → Inventory；熔断器切线程后把 MDC 补回去，否则 Feign 传不下去
+- Micrometer 计数器 + `/actuator/prometheus`；日志 pattern 带 `traceId`
+- CORS 收紧到本机 / 模拟器 / Capacitor 源；关闭 H2 console；actuator 不再暴露 `env`
+- 客户端下单自动带 `Idempotency-Key`
+
+### Tests
+
+- 后端 **37 项**：inventory 14 / order 19 / gateway 4
+- 端到端 **14/14 PASS**（含幂等、409、补偿、超时对账、trace 贯通）
+- 本机实测：`lint-sh.sh` 退出码 0；`mvn -B clean install` BUILD SUCCESS；`mobile` `npm test` 14/14
+
+### Known limitations（本里程碑之后仍成立）
+
+- Saga / 幂等状态在 H2 内存库里，进程重启即丢
+- 不带 `Idempotency-Key` 的下单仍不是幂等的
+- 无 JWT 鉴权；无 Prometheus / Zipkin 后端进程
+- 设备端 APK 运行仍未验证
+
+### Still later
+
 - JWT 鉴权与网关鉴权过滤器
-- CI/CD 流水线 + 自动化测试门禁
+- 接入真正的 Prometheus / OpenTelemetry 后端
 - 设备端（真机或模拟器）运行验证
 - 多实例部署与负载均衡验证

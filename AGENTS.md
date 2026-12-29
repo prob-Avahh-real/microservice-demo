@@ -57,10 +57,10 @@ Android / curl ─▶ api-gateway :8080 ─lb://─▶ order-service :8081 ─Fe
 
 ```bash
 # 后端
-mvn -B clean install            # 编译 + 22 个测试（10 inventory / 10 order / 2 gateway）
+mvn -B clean install            # 编译 + 37 个测试（14 inventory / 19 order / 4 gateway）
 bash scripts/run-all.sh         # 一键起全套（幂等，已在跑的跳过）
 bash scripts/stop-all.sh        # 停全套（按 PID + 端口兜底）
-bash scripts/e2e.sh             # 端到端验收：8 项断言，退出码非 0 即失败
+bash scripts/e2e.sh             # 端到端验收：14 项断言，退出码非 0 即失败
 bash scripts/lint-sh.sh         # shell 体检：bash -n + bash 3.2 多字节变量名坑
 
 # Android 客户端
@@ -75,8 +75,8 @@ bash mobile/scripts/verify-apk.sh   # 用 aapt2 真解析 APK + 校验包内 web
 **Done（硬指标，全过才算完成）**
 
 1. `bash scripts/lint-sh.sh` 退出码 0
-2. `mvn -B clean install` BUILD SUCCESS，测试全绿（当前 22）
-3. `bash scripts/e2e.sh` 输出 **8/8 PASS** 且退出码 0
+2. `mvn -B clean install` BUILD SUCCESS，测试全绿（当前 37）
+3. `bash scripts/e2e.sh` 输出 **14/14 PASS** 且退出码 0
 4. `cd mobile && npm test` 全绿（链路测试需先 `run-all.sh`）
 5. `bash mobile/scripts/verify-apk.sh` 通过
 
@@ -116,8 +116,10 @@ bash mobile/scripts/verify-apk.sh   # 用 aapt2 真解析 APK + 校验包内 web
 - 开工前写清 Done；每切片过验证环；状态外置到 `PROJECT_NOTES.md`（里程碑台账 + 踩坑清单）。
 - **失败必须可观测，禁止把失败涂成成功**：`DEGRADED` 不等于成功；`remaining = -1` 表示未知，
   不用 `0` 冒充已知；降级也要落库并写明 `reason`。
-- 三态语义不要混：`CREATED` / `REJECTED`(业务拒绝, HTTP 200) / `DEGRADED`(技术降级, HTTP 200)；
+- 三态语义不要混：`CREATED` / `REJECTED`(业务拒绝, HTTP 200) / `DEGRADED`(技术降级且对账确认未扣库存, HTTP 200)；
   只有结构性非法（`quantity <= 0`）才是 HTTP 400。
+- Saga 另有 `PENDING`（结果未知）与 `COMPENSATED`（已扣后回滚）。不要把它们涂成 `CREATED` 或 `DEGRADED`。
+- `POST /api/orders` 支持可选 `Idempotency-Key`；同一把键配不同 body 必须 HTTP 409。
 
 ## 平台踩坑速查（本机实测，完整 28 条见 PROJECT_NOTES.md）
 
@@ -132,7 +134,8 @@ bash mobile/scripts/verify-apk.sh   # 用 aapt2 真解析 APK + 校验包内 web
 
 ## 文档
 
-- `README.md` —— 架构、接口清单、验收说明、工程取舍表、9 条已知限制
+- `README.md` —— 架构、接口清单、验收说明、工程取舍表、已知限制（文首有英文摘要）
+- `README.en.md` —— 给英文面试官的保证 / 非保证 / 验证结果
 - `CHANGELOG.md` —— 版本变更记录（Keep a Changelog 体例），含「未验证 / 未产出」清单
 - `PROJECT_NOTES.md` —— 里程碑台账（Done 判据 / 停止条件）+ 28 条踩坑清单
 - 可复用知识已沉淀为 skill `spring-cloud-microservices`（含 Capacitor 本地构建 reference）

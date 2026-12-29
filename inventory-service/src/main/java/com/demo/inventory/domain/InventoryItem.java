@@ -64,4 +64,9 @@ public class InventoryItem {
     public void deduct(int quantity) {
         this.available -= quantity;
     }
+
+    /** 补偿：把一次成功扣减加回去。 */
+    public void restore(int quantity) {
+        this.available += quantity;
+    }
 }

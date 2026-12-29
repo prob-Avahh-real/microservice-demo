@@ -62,6 +62,8 @@ test('placeOrder 发 POST 且带 JSON body', async () => {
   assert.equal(call.url, 'http://localhost:8080/api/orders');
   assert.equal(call.options.method, 'POST');
   assert.equal(call.options.headers['Content-Type'], 'application/json');
+  assert.equal(typeof call.options.headers['Idempotency-Key'], 'string');
+  assert.ok(call.options.headers['Idempotency-Key'].length >= 8);
   assert.deepEqual(JSON.parse(call.options.body), { sku: 'MONITOR', quantity: 3 });
 });
 
@@ -104,5 +106,7 @@ test('describeOrderResult 把三态映射成不同颜色，不混淆', () => {
   assert.equal(describeOrderResult({ status: 'CREATED' }).level, 'ok');
   assert.equal(describeOrderResult({ status: 'REJECTED' }).level, 'warn');
   assert.equal(describeOrderResult({ status: 'DEGRADED' }).level, 'error');
+  assert.equal(describeOrderResult({ status: 'COMPENSATED' }).level, 'warn');
+  assert.equal(describeOrderResult({ status: 'PENDING' }).level, 'warn');
   assert.equal(describeOrderResult({ status: 'WHATEVER' }).level, 'error');
 });

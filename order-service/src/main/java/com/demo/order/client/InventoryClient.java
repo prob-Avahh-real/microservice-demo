@@ -3,7 +3,10 @@ package com.demo.order.client;
 import com.demo.common.ApiResponse;
 import com.demo.common.DeductCommand;
 import com.demo.common.DeductResult;
+import com.demo.common.DeductionView;
 import com.demo.common.InventoryView;
+import com.demo.common.RestoreCommand;
+import com.demo.common.RestoreResult;
 
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,4 +31,10 @@ public interface InventoryClient {
 
     @PostMapping("/deduct")
     ApiResponse<DeductResult> deduct(@RequestBody DeductCommand command);
+
+    @GetMapping("/deductions/{deductionId}")
+    ApiResponse<DeductionView> deduction(@PathVariable("deductionId") String deductionId);
+
+    @PostMapping("/restore")
+    ApiResponse<RestoreResult> restore(@RequestBody RestoreCommand command);
 }
